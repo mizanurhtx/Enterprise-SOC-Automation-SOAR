@@ -1,7 +1,12 @@
-# Enterprise SOC Automation & SOAR
+# SOC Automation and SOAR
 
-A defensive security engineering reference implementation for authenticated alert ingestion, deterministic triage, incident correlation and analyst-controlled response simulation. Built for reproducible local evaluation using synthetic telemetry, not production deployment.
+A FastAPI and SQLite reference implementation that turns synthetic SIEM, EDR, and identity alerts into cases for analyst review. It validates alert payloads, deduplicates retries, prioritizes cases, and records simulated response decisions.
 
+## Walkthrough
+
+Submit a synthetic alert using the ingestion key, then retrieve the case with the analyst key. Replay the same alert and verify that it returns the existing case. Use the analyst key to record a decision with a reason, then read the audit trail. The [application](app.py) contains the access controls, scoring, correlation, and decision handling. The [CI workflow](.github/workflows/ci.yml) defines the regression command.
+
+These references inform the design; this project does not claim certification or formal compliance.
 ## Architecture
 
 ```mermaid
