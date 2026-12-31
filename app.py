@@ -10,11 +10,11 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, AwareDatetime
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool
 
 
 class Alert(BaseModel):
-    model_config = ConfigDict(extra='forbid')
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
     event_id: str = Field(min_length=1, max_length=128)
     source: Literal['siem', 'edr', 'identity']
     observed_at: AwareDatetime
@@ -27,8 +27,9 @@ class Alert(BaseModel):
 
 
 class Decision(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    approve: bool
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    approve: StrictBool
+    expected_event_count: int | None = Field(default=None, ge=1, strict=True)
     reason: str = Field(min_length=5, max_length=500)
 
 
@@ -53,7 +54,9 @@ def create_app(path=None, ingest_key=None, analyst_key=None):
     with db() as c:
         c.executescript('''CREATE TABLE IF NOT EXISTS cases(id INTEGER PRIMARY KEY, asset TEXT, category TEXT, bucket TEXT, score INTEGER, status TEXT DEFAULT 'pending', UNIQUE(asset,category,bucket));
         CREATE TABLE IF NOT EXISTS events(source TEXT,event_id TEXT,digest TEXT,case_id INTEGER,payload TEXT,PRIMARY KEY(source,event_id));
-        CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,ts TEXT,actor TEXT,action TEXT,case_id INTEGER,detail TEXT);''')
+        CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,ts TEXT,actor TEXT,action TEXT,case_id INTEGER,detail TEXT);
+        CREATE INDEX IF NOT EXISTS events_by_case ON events(case_id);
+        CREATE INDEX IF NOT EXISTS audit_by_case ON audit(case_id, id);''')
 
     def require(expected):
         def check(authorization: str = Header(default='')):
@@ -98,6 +101,28 @@ def create_app(path=None, ingest_key=None, analyst_key=None):
         with db() as c:
             return [dict(r) for r in c.execute('SELECT * FROM cases ORDER BY score DESC,id LIMIT 100')]
 
+    @app.get('/cases/{case_id}', dependencies=[Depends(analyst)])
+    def case_detail(case_id: int):
+        """Return a consistent snapshot even if another alert arrives during review."""
+        with db() as c:
+            c.execute('BEGIN')
+            case = c.execute('SELECT * FROM cases WHERE id=?', (case_id,)).fetchone()
+            if not case:
+                raise HTTPException(404, 'Case not found')
+            events = [
+                json.loads(row['payload'])
+                for row in c.execute(
+                    'SELECT payload FROM events WHERE case_id=? ORDER BY rowid', (case_id,)
+                )
+            ]
+            trail = [
+                dict(row)
+                for row in c.execute(
+                    'SELECT * FROM audit WHERE case_id=? ORDER BY id', (case_id,)
+                )
+            ]
+            return dict(case=dict(case), event_count=len(events), events=events, audit=trail)
+
     @app.post('/cases/{case_id}/decision', dependencies=[Depends(analyst)])
     def decide(case_id: int, decision: Decision):
         with db() as c:
@@ -107,6 +132,12 @@ def create_app(path=None, ingest_key=None, analyst_key=None):
                 raise HTTPException(404,'Case not found')
             if row['status'] != 'pending':
                 raise HTTPException(409,'Already decided')
+            if decision.expected_event_count is not None:
+                count = c.execute(
+                    'SELECT COUNT(*) FROM events WHERE case_id=?', (case_id,)
+                ).fetchone()[0]
+                if count != decision.expected_event_count:
+                    raise HTTPException(409, 'Evidence changed. Review the case again.')
             status = 'simulation_approved' if decision.approve else 'rejected'
             c.execute('UPDATE cases SET status=? WHERE id=?',(status,case_id))
             audit(c,'analyst',status,case_id,decision.reason)
