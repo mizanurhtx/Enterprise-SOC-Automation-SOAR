@@ -2,15 +2,28 @@
 
 A FastAPI and SQLite reference implementation that turns synthetic SIEM, EDR, and identity alerts into cases for analyst review. It validates alert payloads, deduplicates retries, prioritizes cases, and records simulated response decisions.
 
+## Run a complete case locally
+
+Use a Python 3.12 virtual environment in the repository root.
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m samples.review
+python -m pytest -q
+```
+
+The in-process exercise generates temporary role keys and a disposable database. Expect a score of 88, a deduplicated retry, a blocked stale review, two events and three audit records. The analyst rejects the simulated response. No listener or live service is needed.
+
+For a running instance, request `GET /cases/{case_id}` with the analyst key. Inspect the events and audit history. Send the returned `event_count` as `expected_event_count` with a Boolean `approve` and a specific `reason` when posting a decision. If new evidence has arrived, the server returns 409. Fetch and assess the case again. Older clients that omit the optional count skip this protection.
+
 ## Walkthrough
 
 Submit a synthetic alert using the ingestion key, then retrieve the case with the analyst key. Replay the same alert and verify that it returns the existing case. Use the analyst key to record a decision with a reason, then read the audit trail. The [application](app.py) contains the access controls, scoring, correlation, and decision handling. The [CI workflow](.github/workflows/ci.yml) defines the regression command.
 
-These references inform the design; this project does not claim certification or formal compliance.
 ## Architecture
 
 ```mermaid
-flowchart LR
+flowchart TD
  A[SIEM / EDR / identity fixtures] --> B[Authenticated ingestion API]
  B --> C[Schema validation and deduplication]
  C --> D[Risk scoring and hourly correlation]
@@ -33,6 +46,7 @@ Use `python -m pytest -q` for the regression suite. The sample client reads keys
 |---|---|---|
 | POST | /alerts | Ingestion bearer key |
 | GET | /cases | Analyst bearer key |
+| GET | /cases/{case_id} | Analyst bearer key |
 | POST | /cases/{case_id}/decision | Analyst bearer key |
 | GET | /audit | Analyst bearer key |
 
@@ -44,7 +58,7 @@ Score = 10 × severity (1–5) + 6 × criticality (1–5) + 0.2 × confidence (0
 
 ## Operational limitations
 
-Shared role keys do not establish individual accountability. Audit records are transactional but not tamper-evident. No live connectors, external containment, durable queue, retry worker, rate limiting, pagination beyond the first 100 results, retention policy or production TLS termination is implemented. Fixed-hour correlation can split related events across boundaries. Docker and GitHub Actions configurations are supplied but not executed in the authoring environment. Use synthetic data only.
+Shared role keys do not establish individual accountability. Audit records are transactional but not tamper-evident. No live connectors, external containment, durable queue, retry worker, rate limiting, pagination beyond the first 100 results, retention policy or production TLS termination is implemented. Fixed-hour correlation can split related events across boundaries. Use synthetic data only.
 
 ## References
 

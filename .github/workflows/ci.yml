@@ -1,14 +1,27 @@
 name: CI
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.12'
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
+      - run: python -m samples.review
+      - name: Check container startup and API authentication
+        run: |
+          docker build -t soar:test .
+          export SOAR_INGEST_KEY=$(openssl rand -hex 32)
+          export SOAR_ANALYST_KEY=$(openssl rand -hex 32)
+          docker run --rm -d --name soar -p 127.0.0.1:8000:8000 -e SOAR_INGEST_KEY -e SOAR_ANALYST_KEY soar:test
+          trap 'docker stop soar' EXIT
+          curl -fsS --retry 10 --retry-delay 2 --retry-all-errors -H "Authorization: Bearer $SOAR_ANALYST_KEY" http://127.0.0.1:8000/cases
+          python samples/demo.py

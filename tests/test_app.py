@@ -37,3 +37,36 @@ def test_workflow(client):
 @pytest.mark.parametrize('change',[{'ip':'bad'},{'severity':6},{'confidence':-1},{'observed_at':'2026-12-01T10:00:00'},{'extra':'bad'}])
 def test_validation(client,change):
     assert client.post('/alerts',headers=I,json={**EVENT,**change}).status_code==422
+
+
+def test_case_details_are_analyst_only_and_isolated(client):
+    assert client.get('/cases/404', headers=A).status_code == 404
+    client.post('/alerts', headers=I, json=EVENT)
+    other = dict(EVENT, event_id='evt-2', asset='different')
+    client.post('/alerts', headers=I, json=other)
+    assert client.get('/cases/1', headers=I).status_code == 401
+    snapshot = client.get('/cases/1', headers=A).json()
+    assert snapshot['event_count'] == len(snapshot['events']) == len(snapshot['audit']) == 1
+    assert snapshot['events'][0]['asset'] == EVENT['asset']
+    assert snapshot['audit'][0]['case_id'] == 1
+
+
+@pytest.mark.parametrize('change', [
+    {'approve': 'false'}, {'approve': 1}, {'reason': '       '}, {'expected_event_count': 0}
+])
+def test_strict_review_fields(client, change):
+    client.post('/alerts', headers=I, json=EVENT)
+    decision = {'approve': True, 'reason': 'reviewed', **change}
+    assert client.post('/cases/1/decision', headers=A, json=decision).status_code == 422
+    assert client.get('/cases/1', headers=A).json()['case']['status'] == 'pending'
+
+
+def test_new_evidence_needs_fresh_review(client):
+    client.post('/alerts', headers=I, json=EVENT)
+    decision = {'approve': False, 'reason': 'benign fixture', 'expected_event_count': 1}
+    client.post('/alerts', headers=I, json=dict(EVENT, event_id='evt-2'))
+    assert client.post('/cases/1/decision', headers=A, json=decision).status_code == 409
+    decision['expected_event_count'] = 2
+    assert client.post('/cases/1/decision', headers=A, json=decision).json()['status'] == 'rejected'
+    client.post('/alerts', headers=I, json=dict(EVENT, event_id='evt-3'))
+    assert client.get('/cases/1', headers=A).json()['case']['status'] == 'pending'
